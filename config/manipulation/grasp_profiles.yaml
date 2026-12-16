@@ -19,7 +19,12 @@ profiles:
     # fingers, objects or the tabletop setup.
     jaw_axis_offset_deg: -90.0
     jaw_alignment_confirmed: true
+    # Permit returning to the high taught home pose while carrying a confirmed
+    # object: the skill re-checks live holding and a stationary tool and never
+    # releases automatically on home.
     allow_home_with_object: true
+    # Release at the configured place location is already clear of the table;
+    # skip an extra post-release retreat to keep placement simple.
     release_retreat: false
     localization: planar
     geometry: rectangle
