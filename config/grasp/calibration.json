@@ -33,7 +33,7 @@
     "height": 720,
     "format": "OBFormat.MJPG"
   },
-  "camera_key": "jaka-mini-gemini336l-1280x720-undistorted-sameK-v1",
+  "camera_key": "b7d0eb72e5c2228e2491a565f52a9714b1ac0caeb15473db2a2c42743af27089",
   "image_size": [1280, 720],
   "pixel_to_xy": [
     [-1.2014607200399041, 0.012334616258158349, 936.3192319869995],
@@ -51,5 +51,5 @@
   ],
   "max_error_mm": 6.9,
   "accepted": true,
-  "source": "JAKA real-arm hand-eye run 2026-09-23 (10 points; reprojection 1.1-6.9 mm, mean 4.5 mm; tools/calibration README). pixel_to_xy is the old manifest homography (metres) converted to mm by diag(1000,1000,1). It was solved on undistorted 1280x720 frames with the K/D above. valid_pixel_polygon maps the workspace x[-0.20,0.20] y[0.12,0.40] at z=125 mm back through the inverse homography; verify on site and extend if the table is visible beyond it."
+  "source": "JAKA real-arm hand-eye run 2026-09-23 (10 points; reprojection 1.1-6.9 mm, mean 4.5 mm; tools/calibration README). pixel_to_xy: old manifest homography in mm; undistorted 1280x720, K/D above. valid_pixel_polygon: conservative gate for x[-0.20,0.20] y[0.12,0.40] @ z=125 mm, not the exact inverse homography; verify on site. workcell y-min -0.05 contains home TCP, not the pick area."
 }

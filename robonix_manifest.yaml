@@ -17,7 +17,7 @@ env:
   ROBONIX_ZENOH_ROUTER: tcp/0.0.0.0:7447
   # Speech backend for build + boot: tencent skips the local model set
   # (the local backend downloads a ~1 GB Paraformer archive).
-  SPEECH_BACKEND: "mock"
+  SPEECH_BACKEND: "tencent"
   # Host-side package code (robot_description provider) runs on `python3`;
   # its generated gRPC bindings require grpcio>=1.76, which only the
   # deployment venv has (system python3 pins grpcio 1.73 for JetPack).
@@ -73,9 +73,9 @@ primitive:
     branch: main
     config:
       ip: 10.5.5.100
-      # SAFETY GATE: operator enabled motion 2026-09-24. Commands are
-      # rejected while false.
-      motion_enabled: true
+      # SAFETY GATE: keep false for the read-only bring-up. Commands are
+      # rejected while false; enable only after estop/read-only acceptance.
+      motion_enabled: false
       joint_speed_rad_s: 0.5
       linear_speed_mm_s: 50.0
       # 20 (not 50) on this demo branch: the demo object (a raw egg)
@@ -100,11 +100,10 @@ primitive:
       shutdown_home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
   # Orbbec Gemini 336L (USB 2bc5:0807) — same hardware agilex drives, so the
-  # 330-series launch file applies. Provides camera/rgb|depth|camera_info; the
-  # pick skill resolves camera/rgb through atlas. Depth is unused by the 2D
-  # homography pick path but left enabled (cheap; useful for future work).
-  # 1280x720 to match the hand-eye calibration image plane — DO NOT drop the
-  # resolution without re-calibrating. Depth is disabled in this deployment.
+  # 330-series launch file applies. Provides camera/rgb|camera_info; depth is
+  # disabled in this deployment (depth_width/height/fps: 0) and the pick path
+  # uses the planar 2D homography. 1280x720 to match the hand-eye calibration
+  # image plane — DO NOT drop the resolution without re-calibrating.
   - name: orbbec_camera
     url: https://github.com/syswonder/primitive-orbbec-camera-rbnx
     branch: main
@@ -121,18 +120,11 @@ primitive:
       depth_height: 0
       depth_fps: 0
       sentinel_timeout_s: 30.0
-      # Calibrated-frame contract used by the pick stack: full-resolution,
-      # undistorted (same K) RGB. `calibrated_camera_key` must equal the
-      # deployment calibration's camera_key, and undistort_k/_d are that
-      # calibration's K/D — the planar pixel_to_xy matrix was solved on
-      # frames rectified with them (JAKA manifest values, 2026-09-23).
-      calibrated_camera_key: "jaka-mini-gemini336l-1280x720-undistorted-sameK-v1"
-      calibrated_jpeg_quality: 95
-      undistort_k:
-        - [606.7899169921875, 0.0, 639.11328125]
-        - [0.0, 606.9068603515625, 358.1773681640625]
-        - [0.0, 0.0, 1.0]
-      undistort_d: [-0.03052361309528351, 0.03451476991176605, 0.00041998623055405915, 0.0002993865346070379, -0.01212006900459528, 0.0, 0.0, 0.0]
+      # Calibrated-frame contract used by the pick stack: the camera derives
+      # its camera_key from the actual device (serial, intrinsics, resolution,
+      # format, processing) at activation and compares it with this expected
+      # value; it must equal camera_key in config/grasp/calibration.json.
+      expected_camera_key: "b7d0eb72e5c2228e2491a565f52a9714b1ac0caeb15473db2a2c42743af27089"
 
   # USB audio (UGREEN CM564, card 0) for the voice path. ALSA reports
   # 48 kHz-only playback/capture, so both directions go through `plughw`
@@ -234,7 +226,12 @@ skill:
       # measurements through the on-demand MCP state_snapshot, which avoids a
       # ROS message package dependency in the skill process.
       gripper_feedback_transport: snapshot
-      hand_feedback_transport: ros2
+      # jaka_arm suppresses RS485 gripper acquisition while a motion is active
+      # (a concurrent bus read previously crashed the controller SDK), so the
+      # cached gripper timestamp freezes during a move. Carrying moves can last
+      # tens of seconds at speed_scale 0.2 (0.15 m at 10 mm/s = 15 s; a 270 deg
+      # home is ~47 s); keep this above the longest holding move so
+      # _verify_hold() does not abort on an unavoidable stale timestamp.
       tool_feedback_max_age_s: 50.0
       auto_enable_arm: false
       arm_enable_timeout_s: 10.0

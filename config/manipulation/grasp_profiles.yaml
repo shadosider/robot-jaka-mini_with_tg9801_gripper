@@ -13,13 +13,13 @@ profiles:
     observation_validity_s: 120
     gripper_timeout_s: 7
     # AIIT/JAKA tuned gripper-yaw offset (tools/calibration config
-    # jaka_catch_rot_offset_deg). The pick-stack convention differs; verify the
-    # first grasp and flip by 90/180 if the fingers land off the object edge.
+    # jaka_catch_rot_offset_deg). Verified on site 2026-12-15: a live pick of
+    # 胡萝卜, place at 白纸 and home all completed with this profile. Re-verify
+    # and flip by 90/180 if the fingers land off the object edge after changing
+    # fingers, objects or the tabletop setup.
     jaw_axis_offset_deg: -90.0
     jaw_alignment_confirmed: true
     allow_home_with_object: true
-    # Required by skill-pick's place path (it reads profile["release_retreat"]
-    # directly; normalize_profile does not default it).
     release_retreat: false
     localization: planar
     geometry: rectangle

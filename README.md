@@ -49,6 +49,21 @@ content, `path:` instead of `url:` for packages with sibling checkouts)
 makes `build.sh` / `start.sh` build and boot local sources directly — no
 GitHub fetch, unpushed edits take effect.
 
+> **Required companion changes.** The pick-stack arm contracts
+> (`arm/state_snapshot`, `native_move_*`, `gripper/state_snapshot`) live in
+> `primitive-jaka-mini_with_tg9801_gripper-arm_gripper-rbnx` PR #1, and the
+> calibrated-camera interface (`calibrated_snapshot`, K/D fingerprint) lives in
+> `primitive-orbbec-camera-rbnx` PR #1. Merge those primitive PRs first, then
+> refresh `rbnx-boot/cache/` (and any local `path:` checkouts) before booting or
+> relying on `detect` / `pick`.
+>
+> **Tag-pinned dependencies.** `v0.2.0` is an annotated tag, not a branch.
+> `git clone --branch` accepts it, but the pre-boot freshness check compares
+> the tag object and may report an update; `start.sh` uses
+> `--no-update-check`. Do not run per-package `rbnx update -p` on these tag
+> checkouts (it may fast-forward off the tag); bump the tag and refresh the
+> cache instead.
+
 ## Pick stack
 
 The `pick` skill orchestrates one asynchronous operation through these
@@ -62,9 +77,9 @@ contracts:
 2. **plan** — `grasp_planning` combines the observation, detection,
    `config/grasp/calibration.json` and the `tabletop` profile into TCP grasp
    candidates (approach / grasp / retreat).
-3. **move** — `arm_manipulation` drives `jaka_arm` through
-   `native_move_pose` / `native_move_joints` / `move_to_named` and verifies
-   endpoint arrival against measured feedback.
+3. **move** — `arm_manipulation` (`move_to_pose` / `move_to_joints` /
+   `move_to_named`) drives `jaka_arm`'s `native_move_*` contracts and verifies
+   arrival from measured `state_snapshot`.
 4. **grip** — the skill calls `robonix/primitive/gripper/grip` / `open` and
    reads `gripper/state_snapshot` for the grasp verdict
    (`gripper_feedback_transport: snapshot`), avoiding a ROS message
@@ -86,6 +101,11 @@ or call `robonix/skill/pick/pick` directly from any MCP client with
 `robonix/skill/pick/destinations` to list configured place locations and
 aliases before asking for a non-default destination.
 
+Placement currently supports configured named destinations
+(`place_locations.json`, default `白纸`) and explicit `pose_json`. Free-text
+visual placement would require a `placement.release_offset_m` in the grasp
+profile and is not configured in this deployment.
+
 ### Deployment configuration
 
 | file | contents |
@@ -96,11 +116,18 @@ aliases before asking for a non-default destination.
 | `config/grasp/ready_pose.json` | `home`/`observe` pose: all-zero joints, TCP `[0, -6, 767.5] mm` |
 | `config/grasp/place_locations.json` | Named release locations (`白纸`: `[-150, 180] mm`, 10 mm release height) |
 
-The `calibrated_camera_key` in the camera manifest block must equal
-`camera_key` in `calibration.json`; the manifest's `undistort_k` /
-`undistort_d` must be the same K/D the planar matrix was solved with. The
-pick stack *rejects* a calibration image mode it cannot reproduce rather
-than silently using different pixels.
+The workcell `workspace_m` gates all motion and its y-min is `-0.05` m so the
+home/observe TCP at y = `-0.006` m stays inside it. The calibrated pick area is
+narrower — x[-0.20, 0.20], y ≈ 0.12–0.40 m at z = 125 mm — and is gated by
+`valid_pixel_polygon` in `calibration.json` (a conservative approximation of
+the inverse-homography image of that rectangle, slightly inset at two corners).
+
+The camera primitive derives its `camera_key` from the actual device (serial,
+intrinsics, resolution, format, processing) at activation and compares it with
+the manifest's `expected_camera_key`; a mismatch fails activation. That value
+must equal `camera_key` in `calibration.json`, and the frame carries the actual
+K/D/metadata back to consumers. The pick stack *rejects* a calibration image
+mode it cannot reproduce rather than silently using different pixels.
 
 ## Calibration
 
@@ -111,7 +138,9 @@ reuses the arm primitive's `JakaDriver` (probed from the sibling checkout or
 `rbnx-boot/cache/`), so the tool ships no jkrc/gripper code and no SDK
 binaries; the intrinsics (`camera_matrix` / `dist_coeffs`) are supplied by
 the operator as `tools/calibration/intrinsics-data/*.npy` (gitignored),
-rebuilt from the manifest's K/D after a camera change.
+rebuilt from `calibration.json`'s `camera.K/D` after a camera change.
+`dist_coeffs.npy` may hold 5 or 8 coefficients; the deployment JSON keeps 8
+(`k1, k2, p1, p2, k3, 0, 0, 0`).
 
 Run it with robonix **stopped** (the camera and the controller are
 single-owner), workspace clear, estop at hand:
@@ -122,14 +151,31 @@ cd tools/calibration && .venv/bin/python calibrate_handeye_2d.py            # de
 cd tools/calibration && .venv/bin/python calibrate_handeye_2d.py --mode test
 ```
 
-The tool prints the fitted 3×3 matrix as ready-to-paste YAML rows. The
-deployment stores it in `config/grasp/calibration.json` as `pixel_to_xy`
-in **millimetres** (scale the tool's metre matrix by 1000) together with
-`camera_key`, `z_mm` and the tool orientation; keep `calibrated_camera_key`
-and `undistort_k` / `undistort_d` in `robonix_manifest.yaml` in sync. The
-matrix is only valid at 1280×720 on undistorted frames — the tool pins the
-stream and warns loudly on any fallback. `desktop_height` / `z_mm` is
-measured by hand, not produced by the tool. Full flow and gotchas:
+Then convert the `.npy` artifacts into the deployment JSON:
+
+```bash
+cd tools/calibration && .venv/bin/python export_calibration.py
+```
+
+The converter reads `artifacts/2d_homography.npy` (metres), writes
+`pixel_to_xy` in **millimetres** (`diag(1000,1000,1) @ H`), copies K/D from
+`intrinsics-data/` (normalizing D to 8 coefficients), reads `z_mm` from
+`tools/calibration/config.yaml`'s `default_desktop_height`, and recomputes
+`max_error_mm` from the matching image/robot point artifacts (inlier RANSAC
+error, same as the calibration tool). `accepted` is set from that error
+against `--max-error-mm` (default 10 mm, matching the tabletop profile), and
+is cleared when the error cannot be recomputed. Orientation metadata is
+preserved; `valid_pixel_polygon` is remapped through the old/new homographies
+when the matrix changes. `camera_key` is only preserved while K/D are
+unchanged: after a camera or intrinsics change pass `--camera-key <sha256>`
+(the actual fingerprint printed by the camera activation error) and update
+`expected_camera_key` in the manifest (the converter warns if they differ);
+`--image-size WIDTH HEIGHT` updates the resolution metadata. The matrix is
+only valid at 1280×720 on
+undistorted frames — the tool pins the stream and warns loudly on any
+fallback; the camera primitive in `robonix_manifest.yaml` pins the same image
+mode through `expected_camera_key` (which must equal this file's
+`camera_key`). Full flow and gotchas:
 `tools/calibration/README.md` (Chinese).
 
 ## Voice
@@ -146,10 +192,10 @@ pilot → tts`, driven by Liaison (`system.liaison`):
   a trusted LAN or Tailscale.
 - `speech` provides ASR/TTS. Credentials live only in the environment
   (`TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`, `TENCENT_ASR_APPID`),
-  sourced from `.vlmkey` by `start.sh`; the non-secret AppID/region/voice are
-  in the manifest. The manifest's `env.SPEECH_BACKEND` is `tencent` while
-  the speech service block still says `speech_backend: mock` — confirm which
-  one the service honors before relying on voice.
+  sourced from `.vlmkey` by `start.sh`; the manifest forwards
+  `TENCENT_ASR_APPID` and pins the region/voice. Both `env.SPEECH_BACKEND` and
+  the service's `speech_backend` are `tencent`; missing credentials leave
+  ASR/TTS unavailable (the speech log names the missing variable).
 
 ## Estop recovery
 
@@ -206,7 +252,7 @@ the value. Re-apply both changes if the URDF is re-exported from the JAKA app
   `bash ../primitive-orbbec-camera-rbnx/scripts/install_deps.sh`
 - Secrets in `.vlmkey` (copy `.vlmkey.example`): `VLM_BASE_URL` /
   `VLM_API_KEY` / `VLM_MODEL` (Pilot + detection), optional Tencent speech
-  keys and `YOLO_MODEL_PATH`.
+  keys.
 - First-time build: `bash build.sh` (the boot-time inline-build fallback does
   not prepare the codegen interpreter).
 
@@ -247,9 +293,9 @@ The manifest's `env:` block sets `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION:
 rmw_zenoh_cpp`, and the deployment venv on `PATH`. Boot from this directory:
 `${PWD}` is expanded by `rbnx boot`.
 
-**Safety gate.** The committed manifest currently has
-`jaka_arm.config.motion_enabled: true` (operator-enabled 2026-09-24, demo
-branch). While it is `false`, all motion commands — topics, `native_move_*`,
+**Safety gate.** The committed manifest has
+`jaka_arm.config.motion_enabled: false`. While it is `false`,
+all motion commands — topics, `native_move_*`,
 and gripper `grip`/`open` — are rejected; only feedback and metadata are
 available. Boot read-only first, verify feedback and estop, then enable (see
 the arm primitive's `config.spec`). `move_timeout_s: 70` keeps the slow
